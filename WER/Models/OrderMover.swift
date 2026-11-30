@@ -52,29 +52,36 @@ nonisolated enum OrderMover {
     }
 
     /// 새 항목을 reference(Select 목록) 순서에 맞춰 order 사이에 끼워 넣는다.
-    /// reference에서 바로 앞의 가장 가까운 항목 뒤에, 없으면 맨 앞에 넣는다.
+    /// reference에서 바로 앞의 가장 가까운 항목 뒤에, 없으면 맨 앞에 넣는다. reference에 없는 항목은 맨 끝에 붙인다.
+    /// reference를 한 번 훑어 새 항목을 "앞쪽의 가장 가까운 기존 항목"별로 묶은 뒤 order에 한 번에 끼워, 개수에 비례해 걸린다.
     static func insert<T: Hashable>(_ newItems: [T], into order: [T], reference: [T]) -> [T] {
-        var result = order
-        var present = Set(order)
-        let referenceIndex = Dictionary(reference.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        // reference 순서로 처리해야 연속으로 추가한 항목이 서로 붙는다
-        let sorted = newItems
-            .filter { !present.contains($0) }
-            .sorted { (referenceIndex[$0] ?? .max) < (referenceIndex[$1] ?? .max) }
+        let present = Set(order)
+        let wanted = Set(newItems).subtracting(present)
+        guard !wanted.isEmpty else { return order }
 
-        for item in sorted {
-            defer { present.insert(item) }
-            guard let index = referenceIndex[item] else {
-                result.append(item)
-                continue
-            }
-            if let before = reference[..<index].last(where: present.contains),
-               let position = result.firstIndex(of: before) {
-                result.insert(item, at: position + 1)
-            } else {
-                result.insert(item, at: 0)
+        var front: [T] = []
+        var after: [T: [T]] = [:]
+        var anchor: T?
+        var placed = Set<T>()
+        for item in reference {
+            if present.contains(item) {
+                anchor = item
+            } else if wanted.contains(item), placed.insert(item).inserted {
+                if let anchor { after[anchor, default: []].append(item) } else { front.append(item) }
             }
         }
-        return result
+        // reference에 없는 항목은 받은 순서대로 끝에
+        var tail: [T] = []
+        for item in newItems where wanted.contains(item) && !placed.contains(item) {
+            if placed.insert(item).inserted { tail.append(item) }
+        }
+
+        var result = front
+        result.reserveCapacity(order.count + wanted.count)
+        for item in order {
+            result.append(item)
+            if let group = after.removeValue(forKey: item) { result.append(contentsOf: group) }
+        }
+        return result + tail
     }
 }
