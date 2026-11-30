@@ -46,7 +46,7 @@ struct ContentView: View {
                         if isSelectCollapsed {
                             CollapsedPanel(title: "Select") { isSelectCollapsed = false }
                         } else {
-                            SelectPanel(model: model) { isSelectCollapsed = true }
+                            EquatableView(content: SelectPanel(model: model) { isSelectCollapsed = true })
                         }
                     }
                     .frame(width: widths.select)
@@ -58,7 +58,7 @@ struct ContentView: View {
                     } else {
                         SplitHandle { dragSelectOrder(by: $0, total: total) } onEnded: { endDrag() }
                     }
-                    OrderPanel(model: model)
+                    EquatableView(content: OrderPanel(model: model))
                         .frame(width: widths.order)
                         .clipped()
                         .focusSection()

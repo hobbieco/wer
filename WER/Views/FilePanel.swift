@@ -6,10 +6,15 @@
 import SwiftUI
 
 /// 파일 선택
-struct SelectPanel: View {
+struct SelectPanel: View, Equatable {
     @Bindable var model: BrowserModel
     let onCollapse: () -> Void
+
+    /// 폭을 끄는 동안 부모가 매번 새 클로저를 넘겨 body가 다시 계산되지 않게, 모델만 비교한다
+    /// (모델 값이 바뀌면 관찰로 body가 다시 계산된다)
+    static func == (lhs: SelectPanel, rhs: SelectPanel) -> Bool { lhs.model === rhs.model }
     @FocusState private var isListFocused: Bool
+    @AppStorage(AppSettings.listTextSizeKey) private var textSize = AppSettings.ListTextSize.small
     @State private var sortMenuAnchor = MenuAnchorBox()
 
     var body: some View {
@@ -46,23 +51,41 @@ struct SelectPanel: View {
             }
 
             ScrollViewReader { proxy in
-                List(selectRows, selection: $model.selection) { row in
-                    Group {
-                        if row.isRenaming {
-                            InlineRenameField(item: row.item) { name in
-                                finishRename(row.item.url, name: name)
+                Table(of: SelectListRow.self, selection: $model.selection) {
+                    TableColumn("Name") { row in
+                        Group {
+                            if row.isRenaming {
+                                InlineRenameField(item: row.item) { name in
+                                    finishRename(row.item.url, name: name)
+                                }
+                            } else {
+                                FileRow(item: row.item)
                             }
-                        } else {
-                            FileRow(item: row.item, size: row.size, showsSize: true)
                         }
+                            // 새 이름과 겹치는 항목은 빨간색
+                            .foregroundStyle(row.isCollision ? .red : .primary)
+                            // Order에서 선택한 파일은 약하게 강조
+                            .softCellHighlight(row.isHighlighted)
                     }
-                        // 새 이름과 겹치는 항목은 빨간색
-                        .foregroundStyle(row.isCollision ? .red : .primary)
-                        // Order에서 선택한 파일은 약하게 강조
-                        .softHighlight(row.isHighlighted)
+                    TableColumn("Size") { row in
+                        Text(row.size.map { $0.formatted(.byteCount(style: .file)) } ?? "--")
+                            .font(.system(size: textSize.pointSize - 3))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .softCellHighlight(row.isHighlighted)
+                    }
+                    .width(min: 60, ideal: 70, max: 100)
+                } rows: {
+                    ForEach(selectRows) { row in
                         // Order로 끌어다 놓아 위치를 지정해 추가
-                        .draggable(row.item.url)
+                        TableRow(row)
+                            .draggable(row.item.url)
+                    }
                 }
+                // 열 머리글은 Order와 달리 Select에서는 숨긴다
+                .tableColumnHeaders(.hidden)
                 // 창을 열면 Select 목록에 포커스
                 .focused($isListFocused)
                 .defaultFocus($isListFocused, true)
@@ -116,7 +139,7 @@ struct SelectPanel: View {
                 .contextMenu(forSelectionType: URL.self) { urls in
                     contextMenu(for: urls)
                 } primaryAction: { urls in
-                    // List는 Return도 기본 동작으로 보내서, 키 입력이면 이름 바꾸기를 시작한다
+                    // 표는 Return도 기본 동작으로 보내서, 키 입력이면 이름 바꾸기를 시작한다
                     if NSApp.currentEvent?.type == .keyDown {
                         _ = startRename()
                         return
@@ -194,7 +217,7 @@ struct SelectPanel: View {
         return true
     }
 
-    /// List는 행 값이 바뀌어야 행을 다시 그려서, 행에 보여줄 값을 모두 행에 담는다
+    /// Table은 행 값이 바뀌어야 행을 다시 그려서, 행에 보여줄 값을 모두 행에 담는다
     private var selectRows: [SelectListRow] {
         let collisions = model.renameConflicts.select
         return model.items.map { item in
@@ -266,7 +289,7 @@ struct InlineRenameField: View {
                         finish(name)
                     }
                 }
-                // List 행 안의 입력칸은 SwiftUI 포커스로 포커스를 받지 못해서, AppKit 입력칸을 찾아 직접 첫 응답자로 만든다
+                // 표 행 안의 입력칸은 SwiftUI 포커스로 포커스를 받지 못해서, AppKit 입력칸을 찾아 직접 첫 응답자로 만든다
                 .task {
                     for _ in 0..<10 where !isFocused {
                         try? await Task.sleep(for: .milliseconds(30))
@@ -312,13 +335,16 @@ struct InlineRenameField: View {
 }
 
 /// 파일 정렬. Add로 추가한 파일을 리네임 순서대로 정렬한다.
-struct OrderPanel: View {
+struct OrderPanel: View, Equatable {
     @AppStorage(AppSettings.listTextSizeKey) private var textSize = AppSettings.ListTextSize.small
     @AppStorage(AppSettings.monospacedNamesKey) private var monospacedNames = true
     @Bindable var model: BrowserModel
     @FocusState private var isTableFocused: Bool
 
     private let pageStep = 10
+
+    /// 폭을 끄는 동안 body가 다시 계산되지 않게 모델만 비교한다
+    static func == (lhs: OrderPanel, rhs: OrderPanel) -> Bool { lhs.model === rhs.model }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -599,15 +625,6 @@ struct PanelHeader: View {
 }
 
 extension View {
-    /// 다른 목록의 선택과 연결된 행을 일반 선택보다 옅게 강조한다
-    func softHighlight(_ isOn: Bool) -> some View {
-        listRowBackground(
-            isOn ? RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.15)) : nil
-        )
-    }
-}
-
-extension View {
     /// 셀 배경을 깜빡인다 (방금 추가한 행 표시). 연속으로 추가하면 회차마다 색을 바꾼다
     func blinkCell(_ batch: Int?) -> some View {
         background {
@@ -699,10 +716,6 @@ struct FileRow: View {
     let item: FileItem
     /// 정규식이 추출한 부분을 조각 색으로 칠한다
     var highlights: [NameHighlight] = []
-    /// Select 목록만 오른쪽에 용량을 보여준다 (폴더는 Finder처럼 --)
-    var size: Int64?
-    var showsSize = false
-
     @AppStorage(AppSettings.listTextSizeKey) private var textSize = AppSettings.ListTextSize.small
     @AppStorage(AppSettings.monospacedNamesKey) private var monospacedNames = true
 
@@ -712,15 +725,6 @@ struct FileRow: View {
                 Text(highlightedName)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if showsSize {
-                    Spacer(minLength: 0)
-                    Text(size.map { $0.formatted(.byteCount(style: .file)) } ?? "--")
-                        .font(.system(size: textSize.pointSize - 3))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
             }
         } icon: {
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
