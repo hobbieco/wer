@@ -260,42 +260,9 @@ struct InlineRenameField: View {
     let item: FileItem
     let onFinish: (String?) -> Void
 
-    @State private var name: String
-    @State private var textSelection: TextSelection?
-    @State private var isFinished = false
-    @State private var hasFocused = false
-    @FocusState private var isFocused: Bool
-
-    init(item: FileItem, onFinish: @escaping (String?) -> Void) {
-        self.item = item
-        self.onFinish = onFinish
-        _name = State(initialValue: item.name)
-    }
-
     var body: some View {
         Label {
-            TextField("Name", text: $name, selection: $textSelection)
-                .font(textSize.nameFont(monospaced: monospacedNames))
-                .labelsHidden()
-                .focused($isFocused)
-                .onSubmit { finish(name) }
-                .onExitCommand { finish(nil) }
-                .onChange(of: isFocused) { _, focused in
-                    if focused {
-                        hasFocused = true
-                        textSelection = TextSelection(range: stemRange)
-                    } else if hasFocused {
-                        // 포커스를 받기 전에 빠지는 경우는 무시하고, 받은 뒤 다른 곳을 누르면 확정
-                        finish(name)
-                    }
-                }
-                // 표 행 안의 입력칸은 SwiftUI 포커스로 포커스를 받지 못해서, AppKit 입력칸을 찾아 직접 첫 응답자로 만든다
-                .task {
-                    for _ in 0..<10 where !isFocused {
-                        try? await Task.sleep(for: .milliseconds(30))
-                        if Self.makeFirstResponder(fieldNamed: item.name) { break }
-                    }
-                }
+            RenameTextField(item: item, font: textSize.nameNSFont(monospaced: monospacedNames), onFinish: onFinish)
         } icon: {
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
                 .resizable()
@@ -303,34 +270,94 @@ struct InlineRenameField: View {
         }
         .listRowSeparator(.hidden)
     }
+}
 
-    /// 창의 목록(NSTableView) 안에서 이 이름을 가진 편집 가능한 입력칸을 찾아 첫 응답자로 만든다
-    private static func makeFirstResponder(fieldNamed name: String) -> Bool {
-        guard let window = NSApp.keyWindow, let root = window.contentView else { return false }
-        func find(_ view: NSView, inTable: Bool) -> NSTextField? {
-            let inTable = inTable || view is NSTableView
-            if inTable, let field = view as? NSTextField, field.isEditable, field.stringValue == name,
-               !field.isHiddenOrHasHiddenAncestor {
-                return field
-            }
-            return view.subviews.lazy.compactMap { find($0, inTable: inTable) }.first
-        }
-        guard let field = find(root, inTable: false) else { return false }
-        return window.makeFirstResponder(field)
+/// SwiftUI TextField는 표 행 안에서 포커스를 받지 못하고, 가로 스크롤이 꺼진 설정으로 계속 되돌아가
+/// 긴 이름의 뒤쪽이 커서를 따라 보이지 않는다. 그래서 AppKit 입력칸을 직접 쓴다
+private struct RenameTextField: NSViewRepresentable {
+    let item: FileItem
+    let font: NSFont
+    let onFinish: (String?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field(string: item.name)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byClipping
+        field.cell?.isScrollable = true
+        field.font = font
+        field.delegate = context.coordinator
+        field.initialSelection = stemRange
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        context.coordinator.onFinish = onFinish
+    }
+
+    /// 긴 이름에도 칸 폭을 넘지 않는다
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Field, context: Context) -> CGSize? {
+        let size = nsView.intrinsicContentSize
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
     }
 
     /// 처음 골라 둘 부분. 파일은 마지막 "." 앞까지, 폴더와 점으로 시작하는 이름은 전체
-    private var stemRange: Range<String.Index> {
+    private var stemRange: NSRange {
+        let name = item.name
         guard !item.isDirectory, let dot = name.lastIndex(of: "."), dot > name.startIndex else {
-            return name.startIndex..<name.endIndex
+            return NSRange(name.startIndex..., in: name)
         }
-        return name.startIndex..<dot
+        return NSRange(name.startIndex..<dot, in: name)
     }
 
-    private func finish(_ result: String?) {
-        guard !isFinished else { return }
-        isFinished = true
-        onFinish(result)
+    /// 창에 붙으면 바로 편집을 시작한다
+    final class Field: NSTextField {
+        var initialSelection = NSRange()
+        private var hasStarted = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !hasStarted else { return }
+            hasStarted = true
+            // 표가 행을 배치한 뒤에 포커스를 옮긴다
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window?.makeFirstResponder(self) == true else { return }
+                currentEditor()?.selectedRange = initialSelection
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var onFinish: (String?) -> Void
+        private var isFinished = false
+
+        init(onFinish: @escaping (String?) -> Void) {
+            self.onFinish = onFinish
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)): finish(control.stringValue)
+            case #selector(NSResponder.cancelOperation(_:)): finish(nil)
+            default: return false
+            }
+            return true
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            finish(field.stringValue)
+        }
+
+        private func finish(_ result: String?) {
+            guard !isFinished else { return }
+            isFinished = true
+            // 입력칸을 없애는 일이 편집을 끝내는 처리 도중에 일어나지 않게 다음 차례에 알린다
+            DispatchQueue.main.async { [onFinish] in onFinish(result) }
+        }
     }
 }
 
@@ -686,9 +713,13 @@ extension AppSettings {
 extension AppSettings.ListTextSize {
     /// 목록의 파일 이름 글꼴. 고정폭이면 AppKit 고정폭 시스템 글꼴(SF Mono)
     func nameFont(monospaced: Bool) -> Font {
-        Font(monospaced
+        Font(nameNSFont(monospaced: monospaced))
+    }
+
+    func nameNSFont(monospaced: Bool) -> NSFont {
+        monospaced
             ? NSFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
-            : NSFont.systemFont(ofSize: pointSize))
+            : NSFont.systemFont(ofSize: pointSize)
     }
 }
 
